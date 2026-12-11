@@ -294,6 +294,112 @@ def _potrace_group(name, fill):
     return f'<g transform="{tf}"><path d="{d}" fill="{fill}"/></g>'
 
 
+# ---- lettering set into measured envelopes (photo px coordinates) ----------
+TENOR = Font(os.path.join(FD, "TenorSans-Regular.ttf"))
+from fontTools.pens.basePen import BasePen as _BasePen
+from fontTools.pens.boundsPen import BoundsPen as _BoundsPen
+
+
+class _WarpPen(_BasePen):
+    """Draws glyph outlines through a point function, subdividing curves so the
+    warp stays smooth; writes SVG path data."""
+
+    def __init__(self, glyphset, fn):
+        super().__init__(glyphset)
+        self.fn, self.d, self.cur = fn, [], None
+
+    def _p(self, pt):
+        x, y = self.fn(*pt)
+        return f"{x:.2f},{y:.2f}"
+
+    def _moveTo(self, p):
+        self.d.append("M" + self._p(p)); self.cur = p
+
+    def _lineTo(self, p):
+        # subdivide straight segments too: a straight line becomes curved under the warp
+        x0, y0 = self.cur
+        for i in range(1, 9):
+            t = i / 8
+            self.d.append("L" + self._p((x0 + (p[0] - x0) * t, y0 + (p[1] - y0) * t)))
+        self.cur = p
+
+    def _curveToOne(self, p1, p2, p3):
+        x0, y0 = self.cur
+        for i in range(1, 11):
+            t = i / 10; u = 1 - t
+            x = u**3 * x0 + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t**3 * p3[0]
+            y = u**3 * y0 + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t**3 * p3[1]
+            self.d.append("L" + self._p((x, y)))
+        self.cur = p3
+
+    def _qCurveToOne(self, p1, p2):
+        x0, y0 = self.cur
+        for i in range(1, 11):
+            t = i / 10; u = 1 - t
+            x = u * u * x0 + 2 * u * t * p1[0] + t * t * p2[0]
+            y = u * u * y0 + 2 * u * t * p1[1] + t * t * p2[1]
+            self.d.append("L" + self._p((x, y)))
+        self.cur = p2
+
+    def _closePath(self):
+        self.d.append("Z")
+
+
+def _ink(font, ch):
+    bp = _BoundsPen(font.gs)
+    font.gs[font.gname(ch)].draw(bp)
+    return bp.bounds
+
+
+def _poly(c, x):
+    return sum(ci * x ** (len(c) - 1 - i) for i, ci in enumerate(c))
+
+
+def envelope_text_d(font, text, x0, x1, top, bot, letter_x=None):
+    """Set `text` between curves top(x) and bot(x) (y down), ink spanning x0..x1.
+    letter_x: optional per-letter ink x-ranges (photo px) to match exact spacing."""
+    cap = font.cap
+    d = []
+    if letter_x:
+        spans = letter_x
+    else:
+        # natural layout, ink-to-ink scaled to x0..x1
+        pen_x, raw = 0, []
+        for ch in text:
+            b = _ink(font, ch)
+            raw.append((pen_x + b[0], pen_x + b[2]) if b else None)
+            pen_x += font.adv(ch)
+        lo = min(r[0] for r in raw if r); hi = max(r[1] for r in raw if r)
+        sc = (x1 - x0) / (hi - lo)
+        spans = [(x0 + (r[0] - lo) * sc, x0 + (r[1] - lo) * sc) if r else None for r in raw]
+    for ch, sp in zip(text, spans):
+        b = _ink(font, ch)
+        if not b or not sp:
+            continue
+        gx0, gx1 = b[0], b[2]
+
+        def fn(x, y, gx0=gx0, gx1=gx1, sp=sp):
+            X = sp[0] + (x - gx0) / (gx1 - gx0) * (sp[1] - sp[0])
+            t = y / cap
+            tb, bb = _poly(top, X), _poly(bot, X)
+            return X, bb - t * (bb - tb)
+        pen = _WarpPen(font.gs, fn)
+        font.gs[font.gname(ch)].draw(pen)
+        d.append(" ".join(pen.d))
+    return " ".join(d)
+
+
+def boxed_letters_d(font, text, boxes):
+    """Each glyph's ink box mapped onto its measured box (x0, top, x1, bottom)."""
+    d = []
+    for ch, bx in zip(text, boxes):
+        b = _ink(font, ch)
+        sx = (bx[2] - bx[0]) / (b[2] - b[0]); sy = (bx[3] - bx[1]) / (b[3] - b[1])
+        t = Transform().translate(bx[0], bx[3]).scale(sx, -sy).translate(-b[0], -b[1])
+        d.append(font.glyph(ch, t))
+    return " ".join(d)
+
+
 def logo(cx=200, cy=168, rx=74.0):
     """Central Premium Grain Milling Millers logo, traced from the reference photo.
     Artwork = potrace of the photo; lettering re-set at the measured positions."""
@@ -324,18 +430,21 @@ def logo(cx=200, cy=168, rx=74.0):
         ox, oy = tx + L[key][0] * k, ty + L[key][1] * k
         g = fn(0, 0) if fn is _crest else fn(0, 0, 13, 2.4)
         out.append(f'<g transform="translate({ox:.2f} {oy:.2f}) scale({sc})">{g}</g>')
-    out.append(fit(POPPINS, "CENTRAL", L["CENTRAL"][0], WHITE, 0.10))
-    out.append(fit(POPPINS, "MILLERS", L["MILLERS"][0], WHITE, 0.06))
-    rb = L["RIBBON"]
-    if len(rb) == 3:
-        words = ["PREMIUM", "GRAIN", "MILLING"]
-    elif len(rb) == 2:
-        words = ["PREMIUM GRAIN", "MILLING"]
-    else:
-        words = ["PREMIUM GRAIN MILLING"]
-        rb = [[min(b[0] for b in rb), min(b[1] for b in rb), max(b[2] for b in rb), max(b[3] for b in rb)]]
-    for wd, b in zip(words, rb):
-        out.append(fit(ANTON, wd, b, CYAN, 0.03, vscale=0.84))
+    G = L["glyphs"]
+    lt = [f'<g id="logo-lettering" transform="translate({tx:.3f} {ty:.3f}) scale({k:.6f})">']
+    cb = [[g["x0"], g["top"], g["x1"], g["bottom"]] for g in G["CENTRAL"]]
+    lt.append(f'<path d="{boxed_letters_d(TENOR, "CENTRAL", cb)}" fill="{WHITE}" stroke="{WHITE}" '
+              f'stroke-width="9" stroke-linejoin="round"/>')
+    m = G["MILLERS"]
+    lt.append(f'<path d="{envelope_text_d(TENOR, "MILLERS", 0, 0, m["top"], m["bot"], m["letters"])}" '
+              f'fill="{WHITE}" stroke="{WHITE}" stroke-width="16" stroke-linejoin="round"/>')
+    words = ["PREMIUM GRAIN", "MILLING"] if len(G["RIBBON"]) == 2 else \
+            (["PREMIUM", "GRAIN", "MILLING"] if len(G["RIBBON"]) == 3 else ["PREMIUM GRAIN MILLING"])
+    for wd, e_ in zip(words, G["RIBBON"]):
+        lt.append(f'<path d="{envelope_text_d(ABRIL, wd, e_["x0"], e_["x1"], e_["top"], e_["bot"])}" '
+                  f'fill="{CYAN}" stroke="{CYAN}" stroke-width="10" stroke-linejoin="round"/>')
+    lt.append('</g>')
+    out += lt
     out.append('</g>')
     return "\n".join(out)
 

@@ -68,6 +68,7 @@ crop = rot[y0:int(ey + b + 40), x0:int(ex + a + 40)]
 S = 4
 crop = cv2.resize(crop, None, fx=S, fy=S, interpolation=cv2.INTER_CUBIC)
 cx, cy, A, B = (ex - x0) * S, (ey - y0) * S, a * S, b * S
+cv2.imwrite(os.path.join(OUT, "logo_photo_upright.png"), crop)
 hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
 sat = cv2.GaussianBlur(hsv[..., 1].astype(np.float32), (0, 0), 2.0)
 val = cv2.GaussianBlur(hsv[..., 2].astype(np.float32), (0, 0), 2.0)
@@ -89,7 +90,7 @@ def zone(fx0, fy0, fx1, fy1):
 
 Z_CENTRAL = zone(-0.30, -0.45, 0.30, -0.25)
 Z_RIBBON = zone(-0.42, -0.17, 0.42, 0.10)
-Z_MILLERS = zone(-0.32, 0.16, 0.32, 0.43)
+Z_MILLERS = zone(-0.34, 0.14, 0.34, 0.52)
 
 layout = {"ellipse": {"cx": float(cx), "cy": float(cy), "a": float(A), "b": float(B)}, "size": [crop.shape[1], crop.shape[0]]}
 # white lettering: measure word boxes, then erase
@@ -98,6 +99,7 @@ for key, z in (("CENTRAL", Z_CENTRAL), ("MILLERS", Z_MILLERS)):
     layout[key] = group_words(bb, 60 * S)
     bb = [q for q in bb if (q[3] - q[1]) < 0.25 * B and (q[2] - q[0]) < 0.2 * A]   # letters only
     layout[key] = group_words(bb, 60 * S)
+    layout.setdefault("letters", {})[key] = sorted(bb)
     zm = np.zeros_like(strict)
     for (bx0, by0, bx1, by1) in bb:
         zm[by0:by1, bx0:bx1] = strict[by0:by1, bx0:bx1]
@@ -126,6 +128,7 @@ for i, c in enumerate(cnts):
             cv2.drawContours(art, [c], -1, 255, -1)
             cv2.drawContours(art, [c], -1, 255, 6)
 layout["RIBBON"] = group_words(holes, 14 * S)
+layout.setdefault("letters", {})["RIBBON"] = sorted(holes)
 # solid ribbon body behind the lettering: fill each word box (the letters sit inside the ribbon)
 for (wx0, wy0, wx1, wy1) in layout["RIBBON"]:
     art[wy0 - 3 * S:wy1 + 3 * S, wx0 - 3 * S:wx1 + 3 * S] = 255
@@ -138,10 +141,103 @@ for (fx0, fy0, fx1, fy1) in ((-0.17, -0.64, 0.17, -0.455), (-0.13, -0.245, 0.13,
     art[z[1]:z[3], z[0]:z[2]] = 0
 layout["CREST"] = [cx, (zone(0, -0.64, 0, -0.455)[1] + zone(0, -0.64, 0, -0.455)[3]) / 2]
 layout["SCROLL"] = [cx, (zone(0, -0.245, 0, -0.19)[1] + zone(0, -0.245, 0, -0.19)[3]) / 2]
+# ---- per-letter geometry for re-setting the lettering exactly where it is printed
+def column_runs(mask, xa, xb, ya, yb, maxtop):
+    """For each column: first white run starting above `maxtop` -> (x, top, bottom)."""
+    out = []
+    for x in range(xa, xb):
+        col = mask[ya:yb, x] > 0
+        idx = np.nonzero(col)[0]
+        if len(idx) == 0 or ya + idx[0] > maxtop:
+            continue
+        t = idx[0]
+        e = t
+        while e + 1 < len(col) and col[e + 1]:
+            e += 1
+        out.append((x, ya + t, ya + e))
+    return out
+
+
+def letters_from_runs(runs, min_gap):
+    groups, cur = [], [runs[0]]
+    for r in runs[1:]:
+        if r[0] - cur[-1][0] > min_gap:
+            groups.append(cur); cur = [r]
+        else:
+            cur.append(r)
+    groups.append(cur)
+    res = []
+    for g in groups:
+        tops = [r[1] for r in g]
+        bots = sorted(r[2] for r in g)
+        res.append({"x0": g[0][0], "x1": g[-1][0], "top": int(np.percentile(tops, 10)),
+                    "bottom": int(np.percentile(bots, 75))})
+    return res
+
+glyphs = {}
+mb = layout["MILLERS"][0]
+print("MILLERS box", mb)
+# MILLERS sits in an arch envelope: flat-ish tops, smile-curved bottoms. The letters
+# touch the frame, so measure along each letter's vertical stem (x ranges read off
+# this photo) and fit the top / bottom curves.
+M_LETTERS = [(2550, 2888), (2974, 3029), (3104, 3355), (3409, 3660), (3716, 3991), (4049, 4336), (4393, 4643)]
+M_STEMS = [(2552, 2600), (2840, 2885), (2980, 3022), (3118, 3170), (3412, 3465), (3720, 3775), (4052, 4105)]
+pts_t, pts_b = [], []
+for (sa, sb) in M_STEMS:
+    for x in range(sa, sb, S):
+        ys = np.nonzero(strict[mb[1] - 40 * S:mb[1] + 200 * S, x])[0] + mb[1] - 40 * S
+        if not len(ys):
+            continue
+        brk = np.nonzero(np.diff(ys) > 1)[0]
+        starts = np.r_[ys[0], ys[brk + 1]]; ends = np.r_[ys[brk], ys[-1]]
+        for a_, b_ in zip(starts, ends):
+            if b_ - a_ > 35 * S:            # the stem run
+                pts_t.append((x, a_)); pts_b.append((x, b_)); break
+pts_t.append((4518, min(b[1] for b in layout["letters"]["MILLERS"])))   # top of the S
+# bottom of the S (its curves never form a long vertical run): lowest white pixel of the
+# S's own component, scanned in the S's centre columns just above the frame
+s_cols = strict[mb[1] - 40 * S:mb[1] + 200 * S, 4480:4560]
+s_rows = np.nonzero(s_cols.any(axis=1))[0] + mb[1] - 40 * S
+s_runs = np.split(s_rows, np.nonzero(np.diff(s_rows) > 1)[0] + 1)
+s_bot = max(r[-1] for r in s_runs if r[0] < mb[1] + 60 * S)
+for _ in range(6):
+    pts_b.append((4518, s_bot))
+print("S bottom", s_bot)
+pt, pb = np.array(pts_t), np.array(pts_b)
+glyphs["MILLERS"] = {"letters": M_LETTERS,
+                     "top": np.polyfit(pt[:, 0], pt[:, 1], 2).tolist(),
+                     "bot": np.polyfit(pb[:, 0], pb[:, 1], 2).tolist()}
+cb = layout["CENTRAL"][0]
+glyphs["CENTRAL"] = [{"x0": b[0], "x1": b[2], "top": b[1], "bottom": b[3]}
+                     for b in layout["letters"]["CENTRAL"] if (b[3] - b[1]) > 35 * S]
+# ribbon lettering envelope (cyan letters = holes in the white ribbon)
+hm = np.zeros_like(strict)
+for c_, h_ in zip(cnts, hier[0]):
+    if h_[3] >= 0:
+        x, y, ww, hh = cv2.boundingRect(c_)
+        if [x, y, x + ww, y + hh] in holes:
+            cv2.drawContours(hm, [c_], -1, 255, -1)
+env = []
+for (wx0, wy0, wx1, wy1) in layout["RIBBON"]:
+    xs, tops, bots = [], [], []
+    for x in range(wx0, wx1, S):
+        idx = np.nonzero(hm[wy0:wy1 + 1, x])[0]
+        if len(idx):
+            xs.append(x); tops.append(wy0 + idx[0]); bots.append(wy0 + idx[-1])
+    xs, tops, bots = map(np.array, (xs, tops, bots))
+    win = 40 * S                                    # ~ one letter: take the envelope
+    te = np.array([tops[np.abs(xs - x) < win].min() for x in xs])
+    be = np.array([bots[np.abs(xs - x) < win].max() for x in xs])
+    env.append({"x0": int(wx0), "x1": int(wx1),
+                "top": np.polyfit(xs, te, 2).tolist(), "bot": [0.0] + np.polyfit(xs, be, 1).tolist()})
+glyphs["RIBBON"] = env
+layout["glyphs"] = glyphs
+print("MILLERS env", glyphs["MILLERS"]["top"], glyphs["MILLERS"]["bot"])
+print("CENTRAL letters", [(g["x0"], g["x1"], g["top"], g["bottom"]) for g in glyphs["CENTRAL"]])
 cv2.imwrite(os.path.join(OUT, "logo_art.png"), art)
 potrace(art, "logo_art", turd=40 * S)
 json.dump(layout, open(os.path.join(OUT, "layout.json"), "w"), indent=1)
-print("ribbon words", len(layout["RIBBON"]), "central", len(layout["CENTRAL"]), "millers", len(layout["MILLERS"]))
+print("letters", {k: len(v) for k, v in layout["letters"].items()}); print("ribbon words", len(layout["RIBBON"]), "central", len(layout["CENTRAL"]), "millers", len(layout["MILLERS"]))
 
 # ------------------------------------------------------------------ badge
 img = cv2.rotate(cv2.imread(sys.argv[2]), cv2.ROTATE_90_COUNTERCLOCKWISE)
