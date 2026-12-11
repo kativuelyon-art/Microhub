@@ -471,7 +471,7 @@ def proudly_zimbabwean(cx, cy, r=13):
     def circ(rad):
         return (f"M{bx - rad:.2f},{by:.2f} a{rad:.2f},{rad:.2f} 0 1,0 {2 * rad:.2f},0 "
                 f"a{rad:.2f},{rad:.2f} 0 1,0 {-2 * rad:.2f},0 Z")
-    d = [circ(R), circ(rd)]
+    d = [circ(R), circ(B.get("ring_in", rd / R) * R)]
     text = "PROUDLY.ZIMBABWEAN."
     # letters sorted clockwise from the top start with the U of PROUDLY: rotate to start at P
     L = B["letters"]
@@ -493,13 +493,14 @@ def proudly_zimbabwean(cx, cy, r=13):
         t = (Transform().translate(bx + base * math.sin(th), by - base * math.cos(th))
              .rotate(th).translate(-a / 2, 0).scale(s, -s))
         d.append(POPPINS_B.glyph(ch, t))
-    svg = open(os.path.join(TR, "pz_inner.svg")).read()
-    tf = _re.search(r'<g transform="([^"]+)"', svg).group(1)
-    inner = " ".join(_re.findall(r'<path d="([^"]+)"', svg, _re.S)).replace("\n", " ")
+    # line-art centre traced from the bag photo, scaled onto this ring
+    C = B["centre_src"]
+    k2 = R / C["R"]
+    centre = (f'<g transform="translate({bx - C["cx"] * k2:.3f} {by - C["cy"] * k2:.3f}) scale({k2:.6f})">'
+              + _potrace_group("pz_centre", WHITE) + '</g>')
     return (f'<g id="proudly-zimbabwean" transform="translate({cx - bx * k:.3f} {cy - by * k:.3f}) '
             f'scale({k:.6f})">'
-            f'<path d="{" ".join(d)}" fill="{WHITE}" fill-rule="evenodd"/>'
-            f'<g transform="{tf}"><path d="{inner}" fill="{WHITE}"/></g></g>')
+            f'<path d="{" ".join(d)}" fill="{WHITE}" fill-rule="evenodd"/>' + centre + '</g>')
 
 
 

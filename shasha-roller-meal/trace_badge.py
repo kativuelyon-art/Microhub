@@ -73,3 +73,23 @@ json.dump({"cx": cx, "cy": cy, "R": R, "r_disc": r_disc, "letters": letters,
 print("R", R, "r_disc", r_disc, "letters", len(letters))
 for l in letters:
     print(round(l["angle"], 1), round(l["r_in"]), round(l["r_out"]), l["area"])
+
+# ---- line-art centre (star with inset line, bird outlines, plinth star) as printed on
+# the bag: taken from the bag-photo trace (trace_logo.py -> trace/badge_art.png), which
+# has far more detail than the 100 px colour logo. Ring is drawn crisp in build_svg.py.
+RING_IN = 0.70                     # navy disc edge, measured from the bag photo trace
+bm = cv2.imread(os.path.join(OUT, "badge_art.png"), 0)
+Bb = json.load(open(os.path.join(OUT, "badge.json")))
+bcx, bcy, bR = Bb["cx"], Bb["cy"], Bb["r"] - 10
+yy, xx = np.mgrid[:bm.shape[0], :bm.shape[1]]
+centre = ((bm > 0) & (np.hypot(xx - bcx, yy - bcy) < (RING_IN + 0.012) * bR)).astype(np.uint8) * 255
+cv2.imwrite(os.path.join(OUT, "pz_centre.png"), centre)
+pbm = os.path.join(OUT, "pz_centre.pbm")
+cv2.imwrite(pbm, cv2.bitwise_not(centre))
+subprocess.run(["potrace", pbm, "-s", "-o", os.path.join(OUT, "pz_centre.svg"),
+                "-t", "40", "-a", "1.1", "-O", "0.3", "--flat"], check=True)
+d = json.load(open(os.path.join(OUT, "pz.json")))
+d["centre_src"] = {"cx": bcx, "cy": bcy, "R": bR}
+d["ring_in"] = RING_IN
+json.dump(d, open(os.path.join(OUT, "pz.json"), "w"), indent=1)
+print("centre traced")
