@@ -2,7 +2,8 @@
 """Generate a vector (SVG) recreation of the SHASHA Roller Meal 10kg bag.
 
 All text is converted to outlines (paths) so the file is printer-ready and
-does not depend on installed fonts. Units are millimetres (viewBox 400 x 550).
+does not depend on installed fonts. Units are millimetres: the 400 x 550 mm bag sits
+on a 460 x 683 mm sheet with dimension lines and the Safpack info table.
 Run:  python3 build_svg.py   -> writes shasha_roller_meal_10kg.svg
 """
 import math
@@ -18,14 +19,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FD = os.path.join(HERE, "fonts")
 
 # ---------------------------------------------------------------- palette
-CYAN = "#1BA6DF"      # top band + logo oval
-NAVY = "#2B2670"      # main panel, small print, barcode
-RED = "#E5174B"       # SHASHA, 10kg
-SKY = "#36B9EC"       # FOOD FOR CHAMPIONS
-WHITE = "#FFFFFF"
-BAG = "#F5F4EF"       # woven polypropylene white
+# Every printed ink is a Pantone Solid Coated colour. Hex values are the on-screen
+# simulations of those Pantones; the printer mixes to the Pantone number.
+PANTONES = [  # (name, hex, used for)
+    ("PAN 299 C", "#00A3DD", "top band, logo oval"),
+    ("PAN 2756 C", "#332875", "main panel, small print, barcode"),
+    ("PAN 1925 C", "#E00747", "SHASHA, 10kg"),
+    ("PAN 298 C", "#51B5E0", "FOOD FOR CHAMPIONS"),
+]
+CYAN, NAVY, RED, SKY = (h for _, h, _ in PANTONES)
+WHITE = "#FFFFFF"     # white = bag fabric showing through (no ink)
+BAG = "#F5F4EF"       # woven polypropylene white (non-printing)
 
-W, H = 400, 550
+W, H = 400, 550       # bag size, mm
+ART = (48, 90, 352, 525)  # printed artwork area x0, y0, x1, y1 (mm)
 
 
 # ---------------------------------------------------------------- fonts
@@ -65,6 +72,8 @@ ARVO = Font(os.path.join(FD, "Arvo-Bold.ttf"))
 ARCH = Font(os.path.join(FD, "ArchivoBlack-Regular.ttf"))
 ANTON = Font(os.path.join(FD, "Anton-Regular.ttf"))
 MONO = Font("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+SANS = Font(os.path.join(FD, "LiberationSans-Regular.ttf"))     # Arial-metric, for the info sheet
+STAMP = Font(os.path.join(FD, "LiberationMono-Bold.ttf"))       # typewriter face for the SAFPACK stamp
 
 
 def text_d(font, text, x, y, cap, width=None, anchor="middle", tracking=0.0):
@@ -531,13 +540,130 @@ def recycle_icon(cx, cy, label):
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- info sheet
+CX, CY, CW, CH = -20, -30, 460, 683     # sheet around the bag (mm)
+DIM = "#2A7AB0"                         # dimension-line blue (non-printing)
+TABLE_TOP = H + 15
+
+
+def _label(text, x, y, vertical=False):
+    """Dimension figure centred on (x, y) on a white knock-out."""
+    size = 6.0                                       # 17 pt
+    cap = size * SANS.cap / SANS.upm
+    tw = SANS.width(text) * size / SANS.upm
+    pad = 1.4
+    d = text_d(SANS, text, 0, cap / 2, cap)
+    rot = ' rotate(-90)' if vertical else ''
+    return (f'<g transform="translate({x} {y}){rot}">'
+            f'<rect x="{-tw / 2 - pad:.2f}" y="{-cap / 2 - pad - 0.6:.2f}" width="{tw + 2 * pad:.2f}" '
+            f'height="{cap + 2 * pad + 1.2:.2f}" fill="{WHITE}"/>'
+            f'<path d="{d}" fill="{DIM}"/></g>')
+
+
+def _dim(a, b, at, vertical=False):
+    """Dimension line from a to b (mm) at offset `at`, arrowheads, end ticks, figure."""
+    L, hw, tk = 2.2, 0.9, 3.0
+    n = round(b - a)
+    assert abs((b - a) - n) < 1e-6, "dimensions must be whole millimetres"
+    st = f'stroke="{DIM}" stroke-width="0.3"'
+    if not vertical:
+        o = [f'<line x1="{a}" y1="{at}" x2="{b}" y2="{at}" {st}/>',
+             f'<line x1="{a}" y1="{at - tk}" x2="{a}" y2="{at + tk}" {st}/>',
+             f'<line x1="{b}" y1="{at - tk}" x2="{b}" y2="{at + tk}" {st}/>',
+             f'<path d="M{a},{at} l{L},{-hw} v{2 * hw} Z M{b},{at} l{-L},{-hw} v{2 * hw} Z" fill="{DIM}"/>',
+             _label(f"{n} mm", (a + b) / 2, at)]
+    else:
+        o = [f'<line x1="{at}" y1="{a}" x2="{at}" y2="{b}" {st}/>',
+             f'<line x1="{at - tk}" y1="{a}" x2="{at + tk}" y2="{a}" {st}/>',
+             f'<line x1="{at - tk}" y1="{b}" x2="{at + tk}" y2="{b}" {st}/>',
+             f'<path d="M{at},{a} l{-hw},{L} h{2 * hw} Z M{at},{b} l{-hw},{-L} h{2 * hw} Z" fill="{DIM}"/>',
+             _label(f"{n} mm", at, (a + b) / 2, vertical=True)]
+    return "\n".join(o)
+
+
+def dimensions():
+    x0, y0, x1, y1 = ART
+    return "\n".join(['<g id="dimensions">',
+                      _dim(0, W, -18),                 # bag width
+                      _dim(x0, x1, y0 - 12),           # artwork width
+                      _dim(0, H, W + 25, True),        # bag height
+                      _dim(y0, y1, x1 + 10, True),     # artwork height
+                      '</g>'])
+
+
+def _t(text, x, y, size, fill="#000000", anchor="middle", font=None):
+    """Sheet text: size = font size in mm, y = visual centre line."""
+    font = font or SANS
+    cap = size * font.cap / font.upm
+    return f'<path d="{text_d(font, text, x, y + cap / 2, cap, anchor=anchor)}" fill="{fill}"/>'
+
+
+def safpack_stamp(cx, cy):
+    o = [f'<g id="safpack-stamp">',
+         f'<circle cx="{cx}" cy="{cy}" r="12.9" fill="none" stroke="#000000" stroke-width="0.8"/>',
+         f'<circle cx="{cx}" cy="{cy}" r="11.4" fill="none" stroke="#000000" stroke-width="0.3"/>',
+         f'<g transform="translate({cx} {cy}) rotate(-18)">',
+         '<rect x="-17" y="-4" width="34" height="8" fill="#000000"/>',
+         _t("SAFPACK", 0, 0, 5.0, WHITE, font=STAMP),
+         '</g></g>']
+    return "\n".join(o)
+
+
+def safpack_table(job="01", date="11/12/2026", file_name="SHASHA ROLLER MEAL 10KG - OPTION A",
+                  prepared_by="ELYON KATIVU"):
+    x0, y0, x1, y1 = ART
+    cols = [0, 50, 110, 180, 320, 400]
+    hts = [9, 9, 22, 9, 8, 8, 8]
+    rows = [TABLE_TOP]
+    for h in hts:
+        rows.append(rows[-1] + h)
+    T = rows
+    cx = [(cols[i] + cols[i + 1]) / 2 for i in range(1, 5)]
+    mid = lambda r: (T[r] + T[r + 1]) / 2
+    o = ['<g id="safpack-info">']
+    for r in (0, 3):                                         # black header bars
+        o.append(f'<rect x="{cols[1]}" y="{T[r]}" width="{cols[5] - cols[1]}" height="{hts[r]}" fill="#000000"/>')
+    for k, h in enumerate(["JOB No", "DATE", "FILE NAME", "PREPARED BY"]):
+        o.append(_t(h, cx[k], mid(0), 4.2, WHITE))
+    for k, v in enumerate([job, date, file_name, prepared_by]):
+        o.append(_t(v, cx[k], mid(1), 4.2))
+    o.append(_t("BAG SIZE", cx[0], T[2] + 7, 4.2))
+    o.append(_t(f"{W}mm x {H}mm", cx[0], T[2] + 13.5, 3.0))
+    o.append(_t("ARTWORK SIZE", cx[1], T[2] + 7, 4.2))
+    o.append(_t(f"{x1 - x0}mm x {y1 - y0}mm", cx[1], T[2] + 13.5, 3.0))
+    o.append(_t("PANTONE SHADES", cx[2], T[2] + 5.5, 3.2))
+    sw_y = T[2] + 13.5
+    step = (cols[4] - cols[3]) / len(PANTONES)
+    for k, (name, hexv, _) in enumerate(PANTONES):
+        sx = cols[3] + 5 + k * step
+        o.append(f'<rect x="{sx:.2f}" y="{sw_y - 2:.2f}" width="4" height="4" fill="{hexv}"/>')
+        o.append(_t(name, sx + 6.5, sw_y, 3.4, "#2E7D32", anchor="start"))
+    o.append(_t("WHITE = BAG FABRIC (NO INK)", cx[2], T[2] + 19.2, 2.4, "#555555"))
+    for k, h in enumerate(["CHANGES", "DATE", "DESCRIPTION", "CHANGES BY"]):
+        o.append(_t(h, cx[k], mid(3), 4.2, WHITE))
+    for i in range(3):
+        o.append(_t(str(i + 1), cx[0], mid(4 + i), 4.2))
+    # grid
+    g = f'stroke="#000000" stroke-width="0.25"'
+    for r in range(1, len(T) - 1):
+        o.append(f'<line x1="{cols[1]}" y1="{T[r]}" x2="{cols[5]}" y2="{T[r]}" {g}/>')
+    for c in cols[1:-1]:
+        o.append(f'<line x1="{c}" y1="{T[0]}" x2="{c}" y2="{T[-1]}" {g}/>')
+    o.append(f'<rect x="{cols[0]}" y="{T[0]}" width="{cols[5] - cols[0]}" height="{T[-1] - T[0]}" '
+             f'fill="none" stroke="#000000" stroke-width="0.4"/>')
+    o.append(safpack_stamp(cols[0] + 25, (T[0] + T[-1]) / 2))
+    o.append('</g>')
+    return "\n".join(o)
+
+
 # ---------------------------------------------------------------- build
 def build():
     px0, px1 = 48, 352           # printed panel
     band_top, band_bot, panel_bot = 90, 164, 440
     s = []
-    s.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}mm" height="{H}mm" '
-             f'viewBox="0 0 {W} {H}">')
+    s.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{CW}mm" height="{CH}mm" '
+             f'viewBox="{CX} {CY} {CW} {CH}">')
+    s.append(f'<rect x="{CX}" y="{CY}" width="{CW}" height="{CH}" fill="{WHITE}" id="sheet"/>')
     s.append('<title>SHASHA Roller Meal 10kg - bag artwork (vector)</title>')
     s.append('<defs>'
              '<pattern id="weave" width="2.4" height="2.4" patternUnits="userSpaceOnUse">'
@@ -591,8 +717,8 @@ def build():
                  f'fill="{NAVY}"/>')
     s.append('</g>')
 
-    s.append(recycle_icon(170, 512, "PLEASE RECYCLE"))
-    s.append(recycle_icon(238, 512, "PLEASE DISPOSE"))
+    s.append(recycle_icon(170, 512.3, "PLEASE RECYCLE"))   # label baseline = artwork bottom (525)
+    s.append(recycle_icon(238, 512.3, "PLEASE DISPOSE"))
 
     # chain-stitched bottom seam
     st = ['<g id="bottom-seam">',
@@ -606,6 +732,10 @@ def build():
     st.append('</g>')
     s.append("\n".join(st))
 
+    s.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="none" stroke="#9E9E9E" '
+             f'stroke-width="0.4" id="bag-outline"/>')
+    s.append(dimensions())
+    s.append(safpack_table())
     s.append("</svg>")
     return "\n".join(s)
 
