@@ -6,6 +6,7 @@ does not depend on installed fonts. Units are millimetres (viewBox 400 x 550).
 Run:  python3 build_svg.py   -> writes shasha_roller_meal_10kg.svg
 """
 import math
+import numpy as np
 import os
 
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -456,13 +457,49 @@ def standalone_logo():
 
 
 # ---------------------------------------------------------------- badges & icons
+POPPINS_B = Font(os.path.join(FD, "Poppins-Bold.ttf"))
+
+
 def proudly_zimbabwean(cx, cy, r=13):
-    """Proudly Zimbabwean badge, traced from the reference photo (white artwork;
-    lettering and inner disc show the navy panel through)."""
-    B = _json.load(open(os.path.join(TR, "badge.json")))
-    k = r / (B["r"] - 10)
-    return (f'<g id="proudly-zimbabwean" transform="translate({cx - B["cx"] * k:.3f} {cy - B["cy"] * k:.3f}) '
-            f'scale({k:.6f})">' + _potrace_group("badge_art", WHITE) + '</g>')
+    """Proudly Zimbabwean badge, one-colour white version of the supplied colour logo
+    (see trace_badge.py). White ring with the lettering knocked out, star + bird traced;
+    the navy panel shows through the letters and the disc."""
+    B = _json.load(open(os.path.join(TR, "pz.json")))
+    k = r / B["R"]
+    bx, by, R, rd = B["cx"], B["cy"], B["R"], B["r_disc"]
+    # ring as two circles; letters and dots added as further contours -> knocked out (evenodd)
+    def circ(rad):
+        return (f"M{bx - rad:.2f},{by:.2f} a{rad:.2f},{rad:.2f} 0 1,0 {2 * rad:.2f},0 "
+                f"a{rad:.2f},{rad:.2f} 0 1,0 {-2 * rad:.2f},0 Z")
+    d = [circ(R), circ(rd)]
+    text = "PROUDLY.ZIMBABWEAN."
+    # letters sorted clockwise from the top start with the U of PROUDLY: rotate to start at P
+    L = B["letters"]
+    start = min(range(len(L)), key=lambda i: abs(L[i]["angle"] - 302))
+    L = L[start:] + L[:start]
+    base = float(np.median([l["r_in"] for l in L if l["area"] > 800]))
+    top = float(np.median([l["r_out"] for l in L if l["area"] > 800]))
+    s = (top - base) / POPPINS_B.cap
+    for ch, l in zip(text, L):
+        th = math.radians(l["angle"])
+        if ch == ".":
+            rm = (l["r_in"] + l["r_out"]) / 2
+            dr = (l["r_out"] - l["r_in"]) / 2 + 1
+            px, py = bx + rm * math.sin(th), by - rm * math.cos(th)
+            d.append(f"M{px - dr:.2f},{py:.2f} a{dr:.2f},{dr:.2f} 0 1,0 {2 * dr:.2f},0 "
+                     f"a{dr:.2f},{dr:.2f} 0 1,0 {-2 * dr:.2f},0 Z")
+            continue
+        a = POPPINS_B.adv(ch) * s
+        t = (Transform().translate(bx + base * math.sin(th), by - base * math.cos(th))
+             .rotate(th).translate(-a / 2, 0).scale(s, -s))
+        d.append(POPPINS_B.glyph(ch, t))
+    svg = open(os.path.join(TR, "pz_inner.svg")).read()
+    tf = _re.search(r'<g transform="([^"]+)"', svg).group(1)
+    inner = " ".join(_re.findall(r'<path d="([^"]+)"', svg, _re.S)).replace("\n", " ")
+    return (f'<g id="proudly-zimbabwean" transform="translate({cx - bx * k:.3f} {cy - by * k:.3f}) '
+            f'scale({k:.6f})">'
+            f'<path d="{" ".join(d)}" fill="{WHITE}" fill-rule="evenodd"/>'
+            f'<g transform="{tf}"><path d="{inner}" fill="{WHITE}"/></g></g>')
 
 
 
@@ -576,6 +613,9 @@ if __name__ == "__main__":
     out = os.path.join(HERE, "shasha_roller_meal_10kg.svg")
     with open(out, "w") as fh:
         fh.write(build())
+    with open(os.path.join(HERE, "proudly_zimbabwean_white.svg"), "w") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="30mm" viewBox="-15 -15 30 30">'
+                 '<title>Proudly Zimbabwean - one-colour white</title>' + proudly_zimbabwean(0, 0, 14) + '</svg>')
     with open(os.path.join(HERE, "central_millers_logo.svg"), "w") as fh:
         fh.write(standalone_logo())
     print("wrote", out, os.path.getsize(out), "bytes")
